@@ -11,6 +11,9 @@ app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "change-this-secret-key")
 
 GRADES = [
+ {"slug":"grade-1","name":"الصف الأول","stage":"المرحلة الابتدائية","level":"ابتدائي"},
+ {"slug":"grade-2","name":"الصف الثاني","stage":"المرحلة الابتدائية","level":"ابتدائي"},
+ {"slug":"grade-3","name":"الصف الثالث","stage":"المرحلة الابتدائية","level":"ابتدائي"},
  {"slug":"grade-4","name":"الصف الرابع","stage":"المرحلة الابتدائية","level":"ابتدائي"},
  {"slug":"grade-5","name":"الصف الخامس","stage":"المرحلة الابتدائية","level":"ابتدائي"},
  {"slug":"grade-6","name":"الصف السادس","stage":"المرحلة الابتدائية","level":"ابتدائي"},
@@ -21,7 +24,7 @@ GRADES = [
  {"slug":"grade-11","name":"الثاني الثانوي","stage":"المرحلة الثانوية","level":"ثانوي"},
  {"slug":"grade-12","name":"الثالث الثانوي","stage":"المرحلة الثانوية","level":"ثانوي"},
 ]
-PRIMARY = ["اللغة العربية","اللغة الإنجليزية","الرياضيات","التربية الإسلامية","العلوم","التربية الفنية"]
+PRIMARY = ["اللغة العربية","اللغة الإنجليزية","الرياضيات","التربية الإسلامية","العلوم","التربية الفنية","التربية التقنية"]
 MIDDLE = ["اللغة العربية","اللغة الإنجليزية","الرياضيات","التربية الإسلامية","العلوم","التاريخ","الجغرافيا","الحاسوب"]
 SECONDARY = ["اللغة العربية","اللغة الإنجليزية","التربية الإسلامية","الرياضيات","الفيزياء","الكيمياء","الأحياء","التاريخ","الجغرافيا","الحاسوب"]
 SUBJECTS = {g["slug"]: (PRIMARY if g["level"]=="ابتدائي" else MIDDLE if g["level"]=="متوسط" else SECONDARY) for g in GRADES}
@@ -57,9 +60,13 @@ def init():
         CREATE TABLE IF NOT EXISTS questions(id INTEGER PRIMARY KEY AUTOINCREMENT,question TEXT NOT NULL,subject TEXT NOT NULL,track TEXT NOT NULL,answer TEXT NOT NULL);
         """)
     # Preserve existing content by assigning old records to grade 12.
-    for table in ("materials", "exams", "questions"):
-        try: execute(c, f"ALTER TABLE {table} ADD COLUMN grade TEXT NOT NULL DEFAULT 'grade-12'")
-        except Exception: pass
+    if DATABASE_URL:
+        for table in ("materials", "exams", "questions"):
+            c.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS grade TEXT NOT NULL DEFAULT 'grade-12'")
+    else:
+        for table in ("materials", "exams", "questions"):
+            try: execute(c, f"ALTER TABLE {table} ADD COLUMN grade TEXT NOT NULL DEFAULT 'grade-12'")
+            except sqlite3.OperationalError: pass
     c.commit()
     c.close()
 
