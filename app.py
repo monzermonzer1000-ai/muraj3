@@ -243,7 +243,7 @@ def check_answer():
     if not row: return {"correct":False,"message":"السؤال غير متاح."}, 404
     supplied=" ".join(str(data.get("answer") or "").strip().casefold().split())
     expected=" ".join(str(row["answer"] or "").strip().casefold().split())
-    correct=bool(supplied) and hmac.compare_digest(supplied, expected)
+    correct=bool(supplied) and hmac.compare_digest(supplied.encode('utf-8'), expected.encode('utf-8'))
     return {"correct":correct,"message":"إجابة صحيحة." if correct else "إجابة غير صحيحة، حاول مرة أخرى."}
 
 
