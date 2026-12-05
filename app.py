@@ -1,6 +1,7 @@
 from flask import Flask, render_template, request, redirect, url_for, session, send_from_directory, flash
 from werkzeug.utils import secure_filename
-import sqlite3, os, hashlib
+from werkzeug.security import generate_password_hash, check_password_hash
+import sqlite3, os, hashlib, uuid, hmac
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(BASE, "muraj3.db")
@@ -9,6 +10,9 @@ os.makedirs(UPLOAD, exist_ok=True)
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "change-this-secret-key")
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", MAX_CONTENT_LENGTH=20 * 1024 * 1024)
+if os.environ.get("RENDER") or os.environ.get("VERCEL"):
+    app.config["SESSION_COOKIE_SECURE"] = True
 
 GRADES = [
  {"slug":"grade-1","name":"الصف الأول","stage":"المرحلة الابتدائية","level":"ابتدائي"},
@@ -71,7 +75,17 @@ def init():
     c.close()
 
 def password_hash(value):
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+    return generate_password_hash(value, method="scrypt")
+
+def verify_password(stored, supplied):
+    # Upgrade legacy unsalted SHA-256 hashes at the next successful login.
+    if len(stored) == 64 and all(ch in "0123456789abcdef" for ch in stored.lower()):
+        legacy = hmac.compare_digest(stored, hashlib.sha256(supplied.encode("utf-8")).hexdigest())
+        return legacy, legacy
+    try:
+        return check_password_hash(stored, supplied), False
+    except (ValueError, TypeError):
+        return False, False
 
 def get_grade(slug):
     return next((g for g in GRADES if g["slug"] == slug), None)
@@ -136,9 +150,14 @@ def register():
 def login():
     email=request.form.get("email","").strip().lower()
     password=request.form.get("password","")
-    c=db(); row=execute(c,"SELECT * FROM students WHERE email=? AND password=?",(email,password_hash(password))).fetchone(); c.close()
-    if row: session["student"]=email; flash("مرحباً بك في مُراجِع.")
+    c=db(); row=execute(c,"SELECT * FROM students WHERE email=?",(email,)).fetchone()
+    valid, legacy = verify_password(row["password"], password) if row else (False, False)
+    if valid:
+        if legacy:
+            execute(c,"UPDATE students SET password=? WHERE email=?",(password_hash(password),email)); c.commit()
+        session["student"]=email; flash("مرحباً بك في مُراجِع.")
     else: flash("بيانات الدخول غير صحيحة.")
+    c.close()
     return redirect(request.referrer or url_for("home"))
 
 @app.route("/logout")
@@ -177,8 +196,9 @@ def add_material():
     subject=request.form.get("subject","").strip(); grade=request.form.get("grade","")
     if not title or not valid_grade_subject(grade,subject) or not f or not f.filename.lower().endswith(".pdf"):
         flash("اختر الصف والمادة واكتب العنوان وارفع ملف PDF صحيحاً."); return redirect(url_for("admin"))
-    filename=secure_filename(f.filename)
-    if not filename: flash("اسم الملف غير صالح."); return redirect(url_for("admin"))
+    safe_name=secure_filename(f.filename)
+    if not safe_name: flash("اسم الملف غير صالح."); return redirect(url_for("admin"))
+    filename=f"{uuid.uuid4().hex}_{safe_name}"
     f.save(os.path.join(UPLOAD,filename))
     c=db(); execute(c,"INSERT INTO materials(title,subject,track,filename,grade) VALUES(?,?,?,?,?)",(title,subject,"مشترك",filename,grade)); c.commit(); c.close()
     flash("تمت إضافة المذكرة للصف المحدد."); return redirect(url_for("admin"))
@@ -194,7 +214,9 @@ def add_exam():
     if f and f.filename:
         if not f.filename.lower().endswith(".pdf"):
             flash("ملف الامتحان يجب أن يكون PDF."); return redirect(url_for("admin"))
-        filename=secure_filename(f.filename); f.save(os.path.join(UPLOAD,filename))
+        safe_name=secure_filename(f.filename)
+        if not safe_name: flash("اسم الملف غير صالح."); return redirect(url_for("admin"))
+        filename=f"{uuid.uuid4().hex}_{safe_name}"; f.save(os.path.join(UPLOAD,filename))
     c=db(); execute(c,"INSERT INTO exams(title,subject,track,filename,grade) VALUES(?,?,?,?,?)",(title,subject,"مشترك",filename,grade)); c.commit(); c.close()
     flash("تمت إضافة الامتحان."); return redirect(url_for("admin"))
 
@@ -207,6 +229,23 @@ def add_question():
         flash("أكمل السؤال والإجابة والصف والمادة."); return redirect(url_for("admin"))
     c=db(); execute(c,"INSERT INTO questions(question,subject,track,answer,grade) VALUES(?,?,?,?,?)",(question,subject,"مشترك",answer,grade)); c.commit(); c.close()
     flash("تم حفظ السؤال."); return redirect(url_for("admin"))
+
+@app.route("/check-answer", methods=["POST"])
+def check_answer():
+    data=request.get_json(silent=True) or {}
+    try: question_id=int(data.get("question_id", 0))
+    except (TypeError, ValueError): return {"correct":False,"message":"طلب غير صالح."}, 400
+    grade=(data.get("grade") or "").strip()
+    if not get_grade(grade): return {"correct":False,"message":"الصف غير صالح."}, 400
+    c=db()
+    row=execute(c,"SELECT answer FROM questions WHERE id=? AND grade=?",(question_id,grade)).fetchone()
+    c.close()
+    if not row: return {"correct":False,"message":"السؤال غير متاح."}, 404
+    supplied=" ".join(str(data.get("answer") or "").strip().casefold().split())
+    expected=" ".join(str(row["answer"] or "").strip().casefold().split())
+    correct=bool(supplied) and hmac.compare_digest(supplied, expected)
+    return {"correct":correct,"message":"إجابة صحيحة." if correct else "إجابة غير صحيحة، حاول مرة أخرى."}
+
 
 @app.route("/files/<path:name>")
 def files(name):
